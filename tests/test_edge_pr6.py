@@ -16,6 +16,32 @@ from askpdf.providers.ollama import OllamaChat, OllamaEmbedder
 from askpdf.providers.openai_compat import OpenAICompatChat
 
 
+def _read_request(conn: socket.socket) -> None:
+    """Read one whole request: headers, then Content-Length bytes of body.
+
+    Closing a socket with unread bytes in its buffer makes Windows send a reset,
+    which can destroy the reply before the client reads it (WinError 10054).
+    One recv() may return only the headers, so read until the body is in too.
+    """
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value.strip())
+    while len(body) < length:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return
+        body += chunk
+
+
 @contextmanager
 def raw_server(reply: Callable[[socket.socket], None]) -> Iterator[str]:
     """A server that answers each connection with arbitrary bytes."""
@@ -31,7 +57,7 @@ def raw_server(reply: Callable[[socket.socket], None]) -> Iterator[str]:
                 with conn:
                     conn.settimeout(2)
                     try:
-                        conn.recv(65536)
+                        _read_request(conn)
                         reply(conn)
                     except OSError:
                         pass
